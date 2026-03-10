@@ -48,6 +48,7 @@ ESMERALDA_NETWORK_ID = 0x26
 # Encryption helpers
 # ---------------------------------------------------------------------------
 
+
 def _get_key() -> bytes:
     hex_key = os.environ.get("DAG_KEY")
     if not hex_key:
@@ -77,6 +78,7 @@ def decrypt(blob: bytes, key: bytes) -> str:
 # CBOR encoding (matches tari_bor::encode)
 # ---------------------------------------------------------------------------
 
+
 def cbor_encode(value) -> bytes:
     """CBOR-encode a Python value, matching tari_bor serialization."""
     return cbor2.dumps(value)
@@ -90,6 +92,7 @@ def cbor_encode_hex(value) -> str:
 # ---------------------------------------------------------------------------
 # Cache layer
 # ---------------------------------------------------------------------------
+
 
 def _cache_dir() -> Path:
     return Path(os.environ.get("DAG_CACHE_DIR", os.path.expanduser("~/.dag")))
@@ -133,6 +136,7 @@ def cache_clear():
 # ---------------------------------------------------------------------------
 # Wallet Daemon JSON-RPC client
 # ---------------------------------------------------------------------------
+
 
 def _wallet_url() -> str:
     base = os.environ.get("WALLET_DAEMON_URL", "http://127.0.0.1:9000")
@@ -223,6 +227,7 @@ def _component() -> str:
 # Transaction building & submission
 # ---------------------------------------------------------------------------
 
+
 def _make_literal_arg(value) -> dict:
     """Create an InstructionArg::Literal from a Python value."""
     return {"Literal": cbor_encode_hex(value)}
@@ -239,7 +244,9 @@ def _make_call_method_instruction(component_addr: str, method: str, args: list) 
     }
 
 
-def _make_call_function_instruction(template_addr: str, function: str, args: list) -> dict:
+def _make_call_function_instruction(
+    template_addr: str, function: str, args: list
+) -> dict:
     """Build a CallFunction instruction."""
     return {
         "CallFunction": {
@@ -296,21 +303,27 @@ def submit_and_wait(
     fee_instrs = _make_fee_instruction(account_addr, max_fee)
     tx = _build_unsigned_tx(fee_instrs, instructions)
 
-    submit_resp = _jrpc("transactions.submit", {
-        "transaction": tx,
-        "seal_signer": key_id,
-        "other_signers": [],
-        "detect_inputs": True,
-        "detect_inputs_use_unversioned": True,
-        "lock_ids": [],
-    })
+    submit_resp = _jrpc(
+        "transactions.submit",
+        {
+            "transaction": tx,
+            "seal_signer": key_id,
+            "other_signers": [],
+            "detect_inputs": True,
+            "detect_inputs_use_unversioned": True,
+            "lock_ids": [],
+        },
+    )
 
     tx_id = submit_resp["transaction_id"]
 
-    wait_resp = _jrpc("transactions.wait_result", {
-        "transaction_id": tx_id,
-        "timeout_secs": timeout_secs,
-    })
+    wait_resp = _jrpc(
+        "transactions.wait_result",
+        {
+            "transaction_id": tx_id,
+            "timeout_secs": timeout_secs,
+        },
+    )
 
     if wait_resp.get("timed_out"):
         print(f"ERROR: Transaction {tx_id} timed out", file=sys.stderr)
@@ -368,7 +381,9 @@ def _unwrap_tagged(value):
         items = [_unwrap_tagged(v) for v in value["Array"]]
         # If all items are small ints, treat as bytes
         if items and all(isinstance(x, int) and 0 <= x <= 255 for x in items):
-            return items  # Keep as list of ints (will be converted to bytes when needed)
+            return (
+                items  # Keep as list of ints (will be converted to bytes when needed)
+            )
         return items
     if "Map" in value:
         result = {}
@@ -407,6 +422,7 @@ def call_read_method(method: str, args: list):
 # Decryption
 # ---------------------------------------------------------------------------
 
+
 def _decrypt_decision(d: dict, key: bytes) -> dict:
     """Decrypt a decision dict returned from the chain."""
     try:
@@ -434,6 +450,7 @@ def _decrypt_decision(d: dict, key: bytes) -> dict:
 # ---------------------------------------------------------------------------
 # Cached reads
 # ---------------------------------------------------------------------------
+
 
 def _get_state_version() -> int:
     """Cheap on-chain call that returns the monotonic state version."""
@@ -469,6 +486,7 @@ def get_all_decisions(key: bytes, use_cache: bool = True) -> list[dict]:
 # Commands
 # ---------------------------------------------------------------------------
 
+
 def cmd_publish(args):
     """Publish WASM template binary to the chain."""
     wasm_path = Path(args.wasm)
@@ -482,22 +500,28 @@ def cmd_publish(args):
     account = _get_account()
     account_addr = account["component_address"]
 
-    result = _jrpc("transactions.publish_template", {
-        "binary": wasm_b64,
-        "fee_account": {"ComponentAddress": account_addr},
-        "max_fee": args.max_fee,
-        "detect_inputs": True,
-        "dry_run": False,
-    })
+    result = _jrpc(
+        "transactions.publish_template",
+        {
+            "binary": wasm_b64,
+            "fee_account": {"ComponentAddress": account_addr},
+            "max_fee": args.max_fee,
+            "detect_inputs": True,
+            "dry_run": False,
+        },
+    )
 
     tx_id = result.get("transaction_id")
     print(f"Template publish submitted. Transaction ID: {tx_id}", file=sys.stderr)
 
     # Wait for transaction result
-    wait_result = _jrpc("transactions.wait_result", {
-        "transaction_id": tx_id,
-        "timeout_secs": 120,
-    })
+    wait_result = _jrpc(
+        "transactions.wait_result",
+        {
+            "transaction_id": tx_id,
+            "timeout_secs": 120,
+        },
+    )
 
     finalize = wait_result.get("result", {})
     accept = finalize.get("result", {}).get("Accept", {})
@@ -524,13 +548,28 @@ def cmd_publish(args):
 
     if template_addr:
         print(json.dumps({"status": "published", "template_address": template_addr}))
-        print(f"\nSet this in your environment:", file=sys.stderr)
+        print("\nSet this in your environment:", file=sys.stderr)
         print(f"  export DAG_TEMPLATE={template_addr}", file=sys.stderr)
     else:
         # Dump full result for manual extraction
-        print(json.dumps({"status": "published", "transaction_id": tx_id, "raw_result": wait_result}, indent=2))
-        print("\nTemplate published but address could not be auto-extracted.", file=sys.stderr)
-        print("Check the transaction result above for the template address.", file=sys.stderr)
+        print(
+            json.dumps(
+                {
+                    "status": "published",
+                    "transaction_id": tx_id,
+                    "raw_result": wait_result,
+                },
+                indent=2,
+            )
+        )
+        print(
+            "\nTemplate published but address could not be auto-extracted.",
+            file=sys.stderr,
+        )
+        print(
+            "Check the transaction result above for the template address.",
+            file=sys.stderr,
+        )
 
 
 def cmd_init(args):
@@ -562,18 +601,30 @@ def cmd_init(args):
         up_substates = accept.get("up_substates", [])
         for substate in up_substates:
             sid = substate[0] if isinstance(substate, list) and substate else None
-            if isinstance(sid, str) and sid.startswith("component_") and sid != fee_addr:
+            if (
+                isinstance(sid, str)
+                and sid.startswith("component_")
+                and sid != fee_addr
+            ):
                 component_addr = sid
                 break
 
     if component_addr:
-        print(json.dumps({"status": "initialized", "component_address": component_addr}))
-        print(f"\nSet this in your environment:", file=sys.stderr)
+        print(
+            json.dumps({"status": "initialized", "component_address": component_addr})
+        )
+        print("\nSet this in your environment:", file=sys.stderr)
         print(f"  export DAG_COMPONENT={component_addr}", file=sys.stderr)
     else:
         print(json.dumps({"status": "initialized", "raw_result": result}))
-        print("\nComponent created but address could not be auto-extracted.", file=sys.stderr)
-        print("Check the transaction result above for the component address.", file=sys.stderr)
+        print(
+            "\nComponent created but address could not be auto-extracted.",
+            file=sys.stderr,
+        )
+        print(
+            "Check the transaction result above for the component address.",
+            file=sys.stderr,
+        )
 
 
 def cmd_commit(args):
@@ -583,7 +634,14 @@ def cmd_commit(args):
     tags = [t.strip() for t in args.tags.split(",")] if args.tags else []
     supersedes = int(args.supersedes) if args.supersedes else None
 
-    call_args_list = [enc_title, enc_summary, args.rfc_link or "", args.category, tags, supersedes]
+    call_args_list = [
+        enc_title,
+        enc_summary,
+        args.rfc_link or "",
+        args.category,
+        tags,
+        supersedes,
+    ]
     result = call_method("commit_decision", call_args_list)
 
     exec_results = result.get("execution_results", [])
@@ -685,10 +743,14 @@ def cmd_version(args):
     cache_status = "stale"
     if cached is not None and cached["state_version"] == version:
         cache_status = "fresh"
-    print(json.dumps({
-        "state_version": version,
-        "cache_status": cache_status,
-    }))
+    print(
+        json.dumps(
+            {
+                "state_version": version,
+                "cache_status": cache_status,
+            }
+        )
+    )
 
 
 def cmd_cache_clear(args):
@@ -700,16 +762,25 @@ def cmd_cache_clear(args):
 # Entry point
 # ---------------------------------------------------------------------------
 
+
 def main():
     parser = argparse.ArgumentParser(description="DAG — Decision Augmented Graph CLI")
-    parser.add_argument("--no-cache", action="store_true", default=False,
-                        help="Bypass local cache for read operations")
+    parser.add_argument(
+        "--no-cache",
+        action="store_true",
+        default=False,
+        help="Bypass local cache for read operations",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
     # publish
-    p_publish = sub.add_parser("publish", help="Publish WASM template binary to the chain")
+    p_publish = sub.add_parser(
+        "publish", help="Publish WASM template binary to the chain"
+    )
     p_publish.add_argument("--wasm", required=True, help="Path to compiled WASM binary")
-    p_publish.add_argument("--max-fee", type=int, default=1_000_000, help="Max fee (default: 1000000)")
+    p_publish.add_argument(
+        "--max-fee", type=int, default=1_000_000, help="Max fee (default: 1000000)"
+    )
 
     # init
     sub.add_parser("init", help="Instantiate DAG component from deployed template")
@@ -731,7 +802,9 @@ def main():
     p_query.add_argument("--no-cache", action="store_true", default=False)
 
     # search
-    p_search = sub.add_parser("search", help="Full-text search across decrypted decisions")
+    p_search = sub.add_parser(
+        "search", help="Full-text search across decrypted decisions"
+    )
     p_search.add_argument("--term", required=True)
     p_search.add_argument("--no-cache", action="store_true", default=False)
 
@@ -745,7 +818,9 @@ def main():
     p_revoke.add_argument("--id", required=True)
 
     # context
-    p_context = sub.add_parser("context", help="Dump active decisions as markdown for agent prompts")
+    p_context = sub.add_parser(
+        "context", help="Dump active decisions as markdown for agent prompts"
+    )
     p_context.add_argument("--no-cache", action="store_true", default=False)
 
     # version

@@ -1,8 +1,8 @@
 """Tests for the DAG CLI — encryption, caching, decryption, search, context formatting,
 CBOR encoding, transaction building, and JSON-RPC interaction."""
+
 from __future__ import annotations
 
-import json
 import os
 import tempfile
 
@@ -21,6 +21,7 @@ import dag_cli
 # ---------------------------------------------------------------------------
 # Encryption / Decryption
 # ---------------------------------------------------------------------------
+
 
 class TestEncryption:
     def test_roundtrip(self):
@@ -69,6 +70,7 @@ class TestEncryption:
 # CBOR encoding
 # ---------------------------------------------------------------------------
 
+
 class TestCborEncoding:
     def test_encode_string(self):
         encoded = dag_cli.cbor_encode("hello")
@@ -110,6 +112,7 @@ class TestCborEncoding:
 # Transaction building
 # ---------------------------------------------------------------------------
 
+
 class TestTransactionBuilding:
     def test_make_literal_arg(self):
         arg = dag_cli._make_literal_arg("hello")
@@ -140,8 +143,9 @@ class TestTransactionBuilding:
 
     def test_make_call_method_with_args(self):
         instr = dag_cli._make_call_method_instruction(
-            "component_abc", "commit_decision",
-            [[1, 2, 3], [4, 5, 6], "https://rfc", "infra", ["db"], None]
+            "component_abc",
+            "commit_decision",
+            [[1, 2, 3], [4, 5, 6], "https://rfc", "infra", ["db"], None],
         )
         cm = instr["CallMethod"]
         assert len(cm["args"]) == 6
@@ -153,9 +157,7 @@ class TestTransactionBuilding:
         assert decoded is None
 
     def test_make_call_function_instruction(self):
-        instr = dag_cli._make_call_function_instruction(
-            "template_abc123", "new", []
-        )
+        instr = dag_cli._make_call_function_instruction("template_abc123", "new", [])
         assert "CallFunction" in instr
         cf = instr["CallFunction"]
         assert cf["address"] == "template_abc123"
@@ -180,7 +182,9 @@ class TestTransactionBuilding:
         assert v1["network"] == dag_cli.ESMERALDA_NETWORK_ID
         assert len(v1["fee_instructions"]) == 1
         assert len(v1["instructions"]) == 1
-        assert v1["detect_inputs"] if "detect_inputs" in v1 else True  # not in tx itself
+        assert (
+            v1["detect_inputs"] if "detect_inputs" in v1 else True
+        )  # not in tx itself
         assert v1["is_seal_signer_authorized"] is True
         assert v1["dry_run"] is False
 
@@ -189,6 +193,7 @@ class TestTransactionBuilding:
 # Cache layer
 # ---------------------------------------------------------------------------
 
+
 class TestCache:
     def setup_method(self):
         self.tmpdir = tempfile.mkdtemp()
@@ -196,12 +201,22 @@ class TestCache:
 
     def teardown_method(self):
         import shutil
+
         shutil.rmtree(self.tmpdir, ignore_errors=True)
 
     def test_cache_roundtrip(self):
         decisions = [
-            {"id": 1, "title": "Use Postgres", "summary": "Switch DB", "category": "infra",
-             "tags": ["db"], "rfc_link": "", "author": "", "supersedes": None, "status": "active"},
+            {
+                "id": 1,
+                "title": "Use Postgres",
+                "summary": "Switch DB",
+                "category": "infra",
+                "tags": ["db"],
+                "rfc_link": "",
+                "author": "",
+                "supersedes": None,
+                "status": "active",
+            },
         ]
         dag_cli.cache_write(5, decisions)
         cached = dag_cli.cache_read()
@@ -252,6 +267,7 @@ class TestCache:
 # ---------------------------------------------------------------------------
 # Decision decryption
 # ---------------------------------------------------------------------------
+
 
 class TestDecryptDecision:
     def test_decrypt_decision(self):
@@ -334,63 +350,124 @@ class TestDecryptDecision:
 # Search logic (unit test without chain)
 # ---------------------------------------------------------------------------
 
+
 class TestSearchLogic:
     def _make_decisions(self):
         return [
-            {"id": 1, "title": "Switch to PostgreSQL", "summary": "Migrate from MongoDB to PostgreSQL by Q2",
-             "category": "infrastructure", "tags": ["database", "migration"], "rfc_link": "",
-             "author": "", "supersedes": None, "status": "active"},
-            {"id": 2, "title": "OAuth2 provider", "summary": "Use Auth0 for all authentication",
-             "category": "security", "tags": ["auth", "oauth"], "rfc_link": "",
-             "author": "", "supersedes": None, "status": "active"},
-            {"id": 3, "title": "Redis caching layer", "summary": "Add Redis for session and query caching",
-             "category": "infrastructure", "tags": ["cache", "redis"], "rfc_link": "",
-             "author": "", "supersedes": None, "status": "active"},
+            {
+                "id": 1,
+                "title": "Switch to PostgreSQL",
+                "summary": "Migrate from MongoDB to PostgreSQL by Q2",
+                "category": "infrastructure",
+                "tags": ["database", "migration"],
+                "rfc_link": "",
+                "author": "",
+                "supersedes": None,
+                "status": "active",
+            },
+            {
+                "id": 2,
+                "title": "OAuth2 provider",
+                "summary": "Use Auth0 for all authentication",
+                "category": "security",
+                "tags": ["auth", "oauth"],
+                "rfc_link": "",
+                "author": "",
+                "supersedes": None,
+                "status": "active",
+            },
+            {
+                "id": 3,
+                "title": "Redis caching layer",
+                "summary": "Add Redis for session and query caching",
+                "category": "infrastructure",
+                "tags": ["cache", "redis"],
+                "rfc_link": "",
+                "author": "",
+                "supersedes": None,
+                "status": "active",
+            },
         ]
 
     def test_search_by_title(self):
         decisions = self._make_decisions()
         term = "postgresql"
-        matches = [d for d in decisions if term in d["title"].lower() or term in d["summary"].lower()
-                   or term in d["category"].lower() or any(term in t.lower() for t in d["tags"])]
+        matches = [
+            d
+            for d in decisions
+            if term in d["title"].lower()
+            or term in d["summary"].lower()
+            or term in d["category"].lower()
+            or any(term in t.lower() for t in d["tags"])
+        ]
         assert len(matches) == 1
         assert matches[0]["id"] == 1
 
     def test_search_by_summary(self):
         decisions = self._make_decisions()
         term = "mongodb"
-        matches = [d for d in decisions if term in d["title"].lower() or term in d["summary"].lower()
-                   or term in d["category"].lower() or any(term in t.lower() for t in d["tags"])]
+        matches = [
+            d
+            for d in decisions
+            if term in d["title"].lower()
+            or term in d["summary"].lower()
+            or term in d["category"].lower()
+            or any(term in t.lower() for t in d["tags"])
+        ]
         assert len(matches) == 1
         assert matches[0]["id"] == 1
 
     def test_search_by_category(self):
         decisions = self._make_decisions()
         term = "infrastructure"
-        matches = [d for d in decisions if term in d["title"].lower() or term in d["summary"].lower()
-                   or term in d["category"].lower() or any(term in t.lower() for t in d["tags"])]
+        matches = [
+            d
+            for d in decisions
+            if term in d["title"].lower()
+            or term in d["summary"].lower()
+            or term in d["category"].lower()
+            or any(term in t.lower() for t in d["tags"])
+        ]
         assert len(matches) == 2
 
     def test_search_by_tag(self):
         decisions = self._make_decisions()
         term = "oauth"
-        matches = [d for d in decisions if term in d["title"].lower() or term in d["summary"].lower()
-                   or term in d["category"].lower() or any(term in t.lower() for t in d["tags"])]
+        matches = [
+            d
+            for d in decisions
+            if term in d["title"].lower()
+            or term in d["summary"].lower()
+            or term in d["category"].lower()
+            or any(term in t.lower() for t in d["tags"])
+        ]
         assert len(matches) == 1
         assert matches[0]["id"] == 2
 
     def test_search_no_match(self):
         decisions = self._make_decisions()
         term = "kubernetes"
-        matches = [d for d in decisions if term in d["title"].lower() or term in d["summary"].lower()
-                   or term in d["category"].lower() or any(term in t.lower() for t in d["tags"])]
+        matches = [
+            d
+            for d in decisions
+            if term in d["title"].lower()
+            or term in d["summary"].lower()
+            or term in d["category"].lower()
+            or any(term in t.lower() for t in d["tags"])
+        ]
         assert len(matches) == 0
 
     def test_search_case_insensitive(self):
         decisions = self._make_decisions()
         term_lower = "REDIS".lower()
-        matches = [d for d in decisions if term_lower in d["title"].lower() or term_lower in d["summary"].lower()
-                   or term_lower in d["category"].lower() or any(term_lower in t.lower() for t in d["tags"])]
+        matches = [
+            d
+            for d in decisions
+            if term_lower in d["title"].lower()
+            or term_lower in d["summary"].lower()
+            or term_lower in d["category"].lower()
+            or any(term_lower in t.lower() for t in d["tags"])
+        ]
         assert len(matches) == 1
         assert matches[0]["id"] == 3
 
@@ -411,18 +488,33 @@ class TestSearchLogic:
 # Context formatting
 # ---------------------------------------------------------------------------
 
+
 class TestContextFormatting:
     def test_context_output(self, capsys):
         original = dag_cli.get_all_decisions
         dag_cli.get_all_decisions = lambda key, use_cache: [
-            {"id": 1, "title": "Use Postgres", "summary": "Switch from Mongo",
-             "category": "infrastructure", "tags": ["database", "migration"],
-             "rfc_link": "https://rfcs.example.com/001", "author": "",
-             "supersedes": None, "status": "active"},
-            {"id": 2, "title": "OAuth2", "summary": "Use Auth0",
-             "category": "security", "tags": ["auth"],
-             "rfc_link": "", "author": "",
-             "supersedes": None, "status": "active"},
+            {
+                "id": 1,
+                "title": "Use Postgres",
+                "summary": "Switch from Mongo",
+                "category": "infrastructure",
+                "tags": ["database", "migration"],
+                "rfc_link": "https://rfcs.example.com/001",
+                "author": "",
+                "supersedes": None,
+                "status": "active",
+            },
+            {
+                "id": 2,
+                "title": "OAuth2",
+                "summary": "Use Auth0",
+                "category": "security",
+                "tags": ["auth"],
+                "rfc_link": "",
+                "author": "",
+                "supersedes": None,
+                "status": "active",
+            },
         ]
 
         class MockArgs:
@@ -458,10 +550,17 @@ class TestContextFormatting:
     def test_context_with_supersedes(self, capsys):
         original = dag_cli.get_all_decisions
         dag_cli.get_all_decisions = lambda key, use_cache: [
-            {"id": 2, "title": "New plan", "summary": "Updated approach",
-             "category": "infra", "tags": [],
-             "rfc_link": "", "author": "",
-             "supersedes": 1, "status": "active"},
+            {
+                "id": 2,
+                "title": "New plan",
+                "summary": "Updated approach",
+                "category": "infra",
+                "tags": [],
+                "rfc_link": "",
+                "author": "",
+                "supersedes": 1,
+                "status": "active",
+            },
         ]
 
         class MockArgs:
@@ -479,6 +578,7 @@ class TestContextFormatting:
 # JSON-RPC client
 # ---------------------------------------------------------------------------
 
+
 class TestJrpcClient:
     def test_jrpc_builds_correct_payload(self, monkeypatch):
         """Verify the JSON-RPC payload structure without making real HTTP calls."""
@@ -487,6 +587,7 @@ class TestJrpcClient:
         class MockResponse:
             def raise_for_status(self):
                 pass
+
             def json(self):
                 return {"jsonrpc": "2.0", "id": 1, "result": {"foo": "bar"}}
 
@@ -510,8 +611,13 @@ class TestJrpcClient:
         class MockResponse:
             def raise_for_status(self):
                 pass
+
             def json(self):
-                return {"jsonrpc": "2.0", "id": 1, "error": {"code": -32600, "message": "bad request"}}
+                return {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "error": {"code": -32600, "message": "bad request"},
+                }
 
         monkeypatch.setattr("requests.post", lambda *a, **kw: MockResponse())
 
@@ -522,6 +628,7 @@ class TestJrpcClient:
 # ---------------------------------------------------------------------------
 # Key validation
 # ---------------------------------------------------------------------------
+
 
 class TestKeyValidation:
     def test_missing_key(self):
