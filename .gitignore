@@ -1,0 +1,23 @@
+# Claude
+.claude/
+
+# Data folder
+data/
+
+# Python (cli/)
+cli/__pycache__/
+cli/**/__pycache__/
+cli/*.py[cod]
+cli/**/*.py[cod]
+cli/.venv/
+cli/.env
+cli/*.egg-info/
+cli/dist/
+cli/build/
+cli/.mypy_cache/
+cli/.ruff_cache/
+cli/.pytest_cache/
+
+# Rust (template/)
+template/target/
+template/Cargo.lock
