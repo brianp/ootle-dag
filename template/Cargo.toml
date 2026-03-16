@@ -4,12 +4,13 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-tari_template_lib = { git = "https://github.com/tari-project/tari-ootle.git", tag = "v0.23.0" }
+tari_template_lib = { git = "https://github.com/tari-project/tari-ootle.git", tag = "v0.25.8" }
 serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
-tari_template_test_tooling = { git = "https://github.com/tari-project/tari-ootle.git", tag = "v0.23.0" }
-tari_ootle_transaction = { git = "https://github.com/tari-project/tari-ootle.git", tag = "v0.23.0" }
+tari_template_test_tooling = { git = "https://github.com/tari-project/tari-ootle.git", tag = "v0.25.8" }
+tari_ootle_transaction = { git = "https://github.com/tari-project/tari-ootle.git", tag = "v0.25.8" }
+ootle_byte_type = { git = "https://github.com/tari-project/tari-ootle.git", tag = "v0.25.8" }
 
 [profile.release]
 opt-level = 's'

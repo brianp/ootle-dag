@@ -583,24 +583,38 @@ class TestJrpcClient:
     def test_jrpc_builds_correct_payload(self, monkeypatch):
         """Verify the JSON-RPC payload structure without making real HTTP calls."""
         captured_payload = {}
+        call_count = {"n": 0}
+
+        class MockAuthResponse:
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return {"jsonrpc": "2.0", "id": 0, "result": {"token": "test-token"}, "error": None}
 
         class MockResponse:
             def raise_for_status(self):
                 pass
 
             def json(self):
-                return {"jsonrpc": "2.0", "id": 1, "result": {"foo": "bar"}}
+                return {"jsonrpc": "2.0", "id": 1, "result": {"foo": "bar"}, "error": None}
 
-        def mock_post(url, json=None, timeout=None):
+        def mock_post(url, json=None, timeout=None, headers=None):
+            call_count["n"] += 1
+            if json and json.get("method") == "auth.request":
+                return MockAuthResponse()
             captured_payload["url"] = url
             captured_payload["body"] = json
+            captured_payload["headers"] = headers
             return MockResponse()
 
         monkeypatch.setattr("requests.post", mock_post)
+        # Reset auth token state
+        dag_cli._auth_token = None
 
         result = dag_cli._jrpc("transactions.submit", {"transaction": "test"})
 
-        assert captured_payload["url"] == "http://127.0.0.1:19999"
+        assert captured_payload["url"] == "http://127.0.0.1:19999/json_rpc"
         body = captured_payload["body"]
         assert body["jsonrpc"] == "2.0"
         assert body["method"] == "transactions.submit"
@@ -651,3 +665,381 @@ class TestKeyValidation:
     def test_valid_key(self):
         key = dag_cli._get_key()
         assert len(key) == 32
+
+
+# ---------------------------------------------------------------------------
+# Membership management commands
+# ---------------------------------------------------------------------------
+
+
+class TestMembershipCommands:
+    """Test CLI membership commands: add-member, remove-member, list-members,
+    transfer-admin. These mock call_method to avoid real chain calls."""
+
+    def test_cmd_add_member(self, monkeypatch, capsys):
+        """add-member should call add_member with the hex pubkey as bytes list."""
+        captured = {}
+
+        def mock_call_method(method, args):
+            captured["method"] = method
+            captured["args"] = args
+            return {"execution_results": []}
+
+        monkeypatch.setattr(dag_cli, "call_method", mock_call_method)
+
+        class MockArgs:
+            pubkey = "aa" * 32  # 32-byte hex pubkey
+
+        dag_cli.cmd_add_member(MockArgs())
+
+        assert captured["method"] == "add_member"
+        # The pubkey should be sent as a list of byte values
+        assert captured["args"] == [list(bytes.fromhex("aa" * 32))]
+
+        output = capsys.readouterr().out
+        result = __import__("json").loads(output)
+        assert result["status"] == "member_added"
+
+    def test_cmd_add_member_validates_pubkey_length(self, capsys):
+        """add-member should reject pubkeys that aren't 32 bytes."""
+
+        class MockArgs:
+            pubkey = "aabb"  # too short
+
+        with pytest.raises(SystemExit):
+            dag_cli.cmd_add_member(MockArgs())
+
+    def test_cmd_remove_member(self, monkeypatch, capsys):
+        captured = {}
+
+        def mock_call_method(method, args):
+            captured["method"] = method
+            captured["args"] = args
+            return {"execution_results": []}
+
+        monkeypatch.setattr(dag_cli, "call_method", mock_call_method)
+
+        class MockArgs:
+            pubkey = "bb" * 32
+
+        dag_cli.cmd_remove_member(MockArgs())
+
+        assert captured["method"] == "remove_member"
+        assert captured["args"] == [list(bytes.fromhex("bb" * 32))]
+
+        output = capsys.readouterr().out
+        result = __import__("json").loads(output)
+        assert result["status"] == "member_removed"
+
+    def test_cmd_list_members(self, monkeypatch, capsys):
+        """list-members should call list_members and print pubkeys as hex."""
+        pubkey_bytes_1 = list(range(32))
+        pubkey_bytes_2 = list(range(32, 64))
+
+        def mock_call_read_method(method, args):
+            assert method == "list_members"
+            return [pubkey_bytes_1, pubkey_bytes_2]
+
+        monkeypatch.setattr(dag_cli, "call_read_method", mock_call_read_method)
+
+        class MockArgs:
+            pass
+
+        dag_cli.cmd_list_members(MockArgs())
+
+        output = capsys.readouterr().out
+        result = __import__("json").loads(output)
+        assert len(result) == 2
+        assert result[0] == bytes(pubkey_bytes_1).hex()
+        assert result[1] == bytes(pubkey_bytes_2).hex()
+
+    def test_cmd_transfer_admin(self, monkeypatch, capsys):
+        captured = {}
+
+        def mock_call_method(method, args):
+            captured["method"] = method
+            captured["args"] = args
+            return {"execution_results": []}
+
+        monkeypatch.setattr(dag_cli, "call_method", mock_call_method)
+
+        class MockArgs:
+            pubkey = "cc" * 32
+
+        dag_cli.cmd_transfer_admin(MockArgs())
+
+        assert captured["method"] == "transfer_admin"
+        assert captured["args"] == [list(bytes.fromhex("cc" * 32))]
+
+        output = capsys.readouterr().out
+        result = __import__("json").loads(output)
+        assert result["status"] == "admin_transferred"
+
+    def test_cmd_is_member(self, monkeypatch, capsys):
+        def mock_call_read_method(method, args):
+            assert method == "is_member"
+            return True
+
+        monkeypatch.setattr(dag_cli, "call_read_method", mock_call_read_method)
+
+        class MockArgs:
+            pubkey = "dd" * 32
+
+        dag_cli.cmd_is_member(MockArgs())
+
+        output = capsys.readouterr().out
+        result = __import__("json").loads(output)
+        assert result["is_member"] is True
+
+
+# ---------------------------------------------------------------------------
+# Init command with fee mode
+# ---------------------------------------------------------------------------
+
+
+class TestInitFeeMode:
+    """Test that init passes fee_mode to the constructor."""
+
+    def test_init_member_pays(self, monkeypatch, capsys):
+        """init --fee-mode member-pays should call new(1)."""
+        captured = {}
+
+        def mock_submit_and_wait(instructions, max_fee=5000, timeout_secs=120):
+            captured["instructions"] = instructions
+            return {
+                "result": {"Accept": {"up_substates": []}},
+                "events": [
+                    {
+                        "topic": "std.component.created",
+                        "substate_id": "component_new123",
+                    }
+                ],
+            }
+
+        monkeypatch.setattr(dag_cli, "submit_and_wait", mock_submit_and_wait)
+        os.environ["DAG_TEMPLATE"] = "template_test123"
+
+        class MockArgs:
+            fee_mode = "member-pays"
+            public_fee = None
+
+        dag_cli.cmd_init(MockArgs())
+
+        instr = captured["instructions"][0]
+        assert "CallFunction" in instr
+        cf = instr["CallFunction"]
+        assert cf["function"] == "new"
+        # First arg should be CBOR-encoded 1 (MemberPays)
+        arg_hex = cf["args"][0]["Literal"]
+        decoded = cbor2.loads(bytes.fromhex(arg_hex))
+        assert decoded == 1
+
+    def test_init_org_pays(self, monkeypatch, capsys):
+        """init --fee-mode org-pays should call new(0)."""
+        captured = {}
+
+        def mock_submit_and_wait(instructions, max_fee=5000, timeout_secs=120):
+            captured["instructions"] = instructions
+            return {
+                "result": {"Accept": {"up_substates": []}},
+                "events": [
+                    {
+                        "topic": "std.component.created",
+                        "substate_id": "component_org456",
+                    }
+                ],
+            }
+
+        monkeypatch.setattr(dag_cli, "submit_and_wait", mock_submit_and_wait)
+        os.environ["DAG_TEMPLATE"] = "template_test123"
+
+        class MockArgs:
+            fee_mode = "org-pays"
+            public_fee = None
+
+        dag_cli.cmd_init(MockArgs())
+
+        cf = captured["instructions"][0]["CallFunction"]
+        arg_hex = cf["args"][0]["Literal"]
+        decoded = cbor2.loads(bytes.fromhex(arg_hex))
+        assert decoded == 0
+
+    def test_init_public(self, monkeypatch, capsys):
+        """init --fee-mode public --public-fee 100 should call new_public(100)."""
+        captured = {}
+
+        def mock_submit_and_wait(instructions, max_fee=5000, timeout_secs=120):
+            captured["instructions"] = instructions
+            return {
+                "result": {"Accept": {"up_substates": []}},
+                "events": [
+                    {
+                        "topic": "std.component.created",
+                        "substate_id": "component_pub789",
+                    }
+                ],
+            }
+
+        monkeypatch.setattr(dag_cli, "submit_and_wait", mock_submit_and_wait)
+        os.environ["DAG_TEMPLATE"] = "template_test123"
+
+        class MockArgs:
+            fee_mode = "public"
+            public_fee = 100
+
+        dag_cli.cmd_init(MockArgs())
+
+        cf = captured["instructions"][0]["CallFunction"]
+        assert cf["function"] == "new_public"
+        arg_hex = cf["args"][0]["Literal"]
+        decoded = cbor2.loads(bytes.fromhex(arg_hex))
+        assert decoded == 100
+
+    def test_init_public_requires_fee(self, capsys):
+        """init --fee-mode public without --public-fee should fail."""
+        os.environ["DAG_TEMPLATE"] = "template_test123"
+
+        class MockArgs:
+            fee_mode = "public"
+            public_fee = None
+
+        with pytest.raises(SystemExit):
+            dag_cli.cmd_init(MockArgs())
+
+
+# ---------------------------------------------------------------------------
+# Org vault commands
+# ---------------------------------------------------------------------------
+
+
+class TestOrgVaultCommands:
+    """Test deposit, withdraw, and balance commands."""
+
+    def test_cmd_deposit(self, monkeypatch, capsys):
+        """deposit should call deposit method with the amount."""
+        captured = {}
+
+        def mock_call_method(method, args):
+            captured["method"] = method
+            captured["args"] = args
+            return {"execution_results": []}
+
+        monkeypatch.setattr(dag_cli, "call_method", mock_call_method)
+
+        class MockArgs:
+            amount = 5000
+
+        dag_cli.cmd_deposit(MockArgs())
+
+        assert captured["method"] == "deposit"
+        output = capsys.readouterr().out
+        result = __import__("json").loads(output)
+        assert result["status"] == "deposited"
+        assert result["amount"] == 5000
+
+    def test_cmd_withdraw(self, monkeypatch, capsys):
+        captured = {}
+
+        def mock_call_method(method, args):
+            captured["method"] = method
+            captured["args"] = args
+            return {"execution_results": []}
+
+        monkeypatch.setattr(dag_cli, "call_method", mock_call_method)
+
+        class MockArgs:
+            amount = 3000
+
+        dag_cli.cmd_withdraw(MockArgs())
+
+        assert captured["method"] == "withdraw"
+        output = capsys.readouterr().out
+        result = __import__("json").loads(output)
+        assert result["status"] == "withdrawn"
+        assert result["amount"] == 3000
+
+    def test_cmd_balance(self, monkeypatch, capsys):
+        def mock_call_read_method(method, args):
+            assert method == "get_org_balance"
+            return 42000
+
+        monkeypatch.setattr(dag_cli, "call_read_method", mock_call_read_method)
+
+        class MockArgs:
+            pass
+
+        dag_cli.cmd_balance(MockArgs())
+
+        output = capsys.readouterr().out
+        result = __import__("json").loads(output)
+        assert result["balance"] == 42000
+
+
+# ---------------------------------------------------------------------------
+# CLI argument parsing for new commands
+# ---------------------------------------------------------------------------
+
+
+class TestArgParsing:
+    """Verify that the new subcommands are registered in the argument parser."""
+
+    def test_add_member_subcommand(self):
+        """Parsing 'add-member --pubkey xx' should work."""
+        parser = dag_cli._build_parser()
+        args = parser.parse_args(["add-member", "--pubkey", "aa" * 32])
+        assert args.command == "add-member"
+        assert args.pubkey == "aa" * 32
+
+    def test_remove_member_subcommand(self):
+        parser = dag_cli._build_parser()
+        args = parser.parse_args(["remove-member", "--pubkey", "bb" * 32])
+        assert args.command == "remove-member"
+
+    def test_list_members_subcommand(self):
+        parser = dag_cli._build_parser()
+        args = parser.parse_args(["list-members"])
+        assert args.command == "list-members"
+
+    def test_transfer_admin_subcommand(self):
+        parser = dag_cli._build_parser()
+        args = parser.parse_args(["transfer-admin", "--pubkey", "cc" * 32])
+        assert args.command == "transfer-admin"
+
+    def test_is_member_subcommand(self):
+        parser = dag_cli._build_parser()
+        args = parser.parse_args(["is-member", "--pubkey", "dd" * 32])
+        assert args.command == "is-member"
+
+    def test_deposit_subcommand(self):
+        parser = dag_cli._build_parser()
+        args = parser.parse_args(["deposit", "--amount", "5000"])
+        assert args.command == "deposit"
+        assert args.amount == 5000
+
+    def test_withdraw_subcommand(self):
+        parser = dag_cli._build_parser()
+        args = parser.parse_args(["withdraw", "--amount", "3000"])
+        assert args.command == "withdraw"
+        assert args.amount == 3000
+
+    def test_balance_subcommand(self):
+        parser = dag_cli._build_parser()
+        args = parser.parse_args(["balance"])
+        assert args.command == "balance"
+
+    def test_init_fee_mode_arg(self):
+        parser = dag_cli._build_parser()
+        args = parser.parse_args(["init", "--fee-mode", "org-pays"])
+        assert args.command == "init"
+        assert args.fee_mode == "org-pays"
+
+    def test_init_public_fee_arg(self):
+        parser = dag_cli._build_parser()
+        args = parser.parse_args(["init", "--fee-mode", "public", "--public-fee", "100"])
+        assert args.fee_mode == "public"
+        assert args.public_fee == 100
+
+    def test_init_defaults_to_member_pays(self):
+        parser = dag_cli._build_parser()
+        args = parser.parse_args(["init"])
+        assert args.fee_mode == "member-pays"

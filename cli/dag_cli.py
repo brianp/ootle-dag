@@ -13,7 +13,7 @@ Environment variables:
     DAG_COMPONENT        — ComponentAddress of the deployed DAG component
     DAG_TEMPLATE         — TemplateAddress of the deployed DAG template (for instantiation)
     DAG_CACHE_DIR        — cache directory (default: ~/.dag)
-    WALLET_DAEMON_URL    — wallet daemon JSON-RPC URL (default: http://127.0.0.1:9000)
+    WALLET_DAEMON_URL    — wallet daemon JSON-RPC URL (default: http://127.0.0.1:5100)
     WALLET_ACCOUNT       — account name or address to use for fees (default: uses default account)
 
 Usage:
@@ -35,6 +35,7 @@ import base64
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 import cbor2
@@ -42,6 +43,7 @@ import requests
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 ESMERALDA_NETWORK_ID = 0x26
+XTR_RESOURCE = "resource_0101010101010101010101010101010101010101010101010101010101010101"
 
 
 # ---------------------------------------------------------------------------
@@ -104,11 +106,17 @@ def _cache_path() -> Path:
     return _cache_dir() / f"cache_{safe_name}.json"
 
 
+CACHE_TTL_SECONDS = int(os.environ.get("DAG_CACHE_TTL", "5"))
+
+
 def cache_read() -> dict | None:
     path = _cache_path()
     if not path.exists():
         return None
     try:
+        age = time.time() - path.stat().st_mtime
+        if age > CACHE_TTL_SECONDS:
+            return None
         with open(path) as f:
             return json.load(f)
     except (json.JSONDecodeError, OSError):
@@ -139,7 +147,7 @@ def cache_clear():
 
 
 def _wallet_url() -> str:
-    base = os.environ.get("WALLET_DAEMON_URL", "http://127.0.0.1:9000")
+    base = os.environ.get("WALLET_DAEMON_URL", "http://127.0.0.1:5100")
     # Append /json_rpc path if not already present
     if not base.endswith("/json_rpc"):
         base = base.rstrip("/") + "/json_rpc"
@@ -163,7 +171,7 @@ def _get_auth_token() -> str:
         return _auth_token
 
     # Auto-login with None credentials (no-auth mode)
-    base = os.environ.get("WALLET_DAEMON_URL", "http://127.0.0.1:9000")
+    base = os.environ.get("WALLET_DAEMON_URL", "http://127.0.0.1:5100")
     url = base.rstrip("/") + "/json_rpc"
     payload = {
         "jsonrpc": "2.0",
@@ -231,6 +239,11 @@ def _component() -> str:
 def _make_literal_arg(value) -> dict:
     """Create an InstructionArg::Literal from a Python value."""
     return {"Literal": cbor_encode_hex(value)}
+
+
+def _make_workspace_arg(name: str) -> dict:
+    """Create an InstructionArg::Workspace reference."""
+    return {"Workspace": cbor_encode_hex(name)}
 
 
 def _make_call_method_instruction(component_addr: str, method: str, args: list) -> dict:
@@ -547,9 +560,11 @@ def cmd_publish(args):
                 break
 
     if template_addr:
-        print(json.dumps({"status": "published", "template_address": template_addr}))
+        # Strip the template_ prefix — the wallet daemon API expects raw hex
+        raw_addr = template_addr.removeprefix("template_")
+        print(json.dumps({"status": "published", "template_address": raw_addr}))
         print("\nSet this in your environment:", file=sys.stderr)
-        print(f"  export DAG_TEMPLATE={template_addr}", file=sys.stderr)
+        print(f"  export DAG_TEMPLATE={raw_addr}", file=sys.stderr)
     else:
         # Dump full result for manual extraction
         print(
@@ -579,7 +594,18 @@ def cmd_init(args):
         print("ERROR: DAG_TEMPLATE environment variable not set", file=sys.stderr)
         sys.exit(1)
 
-    instr = _make_call_function_instruction(template_addr, "new", [])
+    fee_mode = getattr(args, "fee_mode", "member-pays")
+    public_fee = getattr(args, "public_fee", None)
+
+    if fee_mode == "public":
+        if public_fee is None:
+            print("ERROR: --public-fee required for public fee mode", file=sys.stderr)
+            sys.exit(1)
+        instr = _make_call_function_instruction(template_addr, "new_public", [public_fee])
+    else:
+        mode_value = 0 if fee_mode == "org-pays" else 1  # 0=OrgPays, 1=MemberPays
+        instr = _make_call_function_instruction(template_addr, "new", [mode_value])
+
     result = submit_and_wait([instr], max_fee=10000)
 
     # Extract the new component address from events (look for "std.component.created")
@@ -698,9 +724,7 @@ def cmd_get(args):
                 return
 
     # Not in cache — fetch directly
-    result = call_method("get_decision", [int(args.id)])
-    exec_results = result.get("execution_results", [])
-    raw = exec_results[-1] if exec_results else {}
+    raw = call_read_method("get_decision", [int(args.id)])
     dec = _decrypt_decision(raw, key)
     print(json.dumps(dec, indent=2))
 
@@ -759,11 +783,127 @@ def cmd_cache_clear(args):
 
 
 # ---------------------------------------------------------------------------
+# Membership management commands
+# ---------------------------------------------------------------------------
+
+
+def _validate_pubkey(hex_str: str) -> bytes:
+    """Validate a hex pubkey is 32 bytes and return as bytes for CBOR encoding.
+
+    RistrettoPublicKeyBytes is a fixed-size [u8; 32] wrapper that expects
+    CBOR byte string encoding (major type 2), not a CBOR array of ints.
+    """
+    try:
+        key_bytes = bytes.fromhex(hex_str)
+    except ValueError:
+        print("ERROR: pubkey must be valid hex", file=sys.stderr)
+        sys.exit(1)
+    if len(key_bytes) != 32:
+        print("ERROR: pubkey must be 32 bytes (64 hex chars)", file=sys.stderr)
+        sys.exit(1)
+    return key_bytes
+
+
+def cmd_add_member(args):
+    pubkey_bytes = _validate_pubkey(args.pubkey)
+    call_method("add_member", [pubkey_bytes])
+    cache_clear()
+    print(json.dumps({"status": "member_added", "pubkey": args.pubkey}))
+
+
+def cmd_remove_member(args):
+    pubkey_bytes = _validate_pubkey(args.pubkey)
+    call_method("remove_member", [pubkey_bytes])
+    cache_clear()
+    print(json.dumps({"status": "member_removed", "pubkey": args.pubkey}))
+
+
+def cmd_list_members(args):
+    members_raw = call_read_method("list_members", [])
+    if members_raw is None:
+        members_raw = []
+    # Convert byte lists to hex strings
+    members_hex = [bytes(m).hex() if isinstance(m, list) else str(m) for m in members_raw]
+    print(json.dumps(members_hex, indent=2))
+
+
+def cmd_transfer_admin(args):
+    pubkey_bytes = _validate_pubkey(args.pubkey)
+    call_method("transfer_admin", [pubkey_bytes])
+    cache_clear()
+    print(json.dumps({"status": "admin_transferred", "new_admin": args.pubkey}))
+
+
+def cmd_is_member(args):
+    pubkey_bytes = _validate_pubkey(args.pubkey)
+    result = call_read_method("is_member", [pubkey_bytes])
+    print(json.dumps({"is_member": bool(result), "pubkey": args.pubkey}))
+
+
+# ---------------------------------------------------------------------------
+# Org vault commands
+# ---------------------------------------------------------------------------
+
+
+def cmd_deposit(args):
+    """Withdraw XTR from user's account and deposit into the org vault."""
+    account = _get_account()
+    account_addr = account["component_address"]
+    component_addr = _component()
+
+    instructions = [
+        # 1. Withdraw from user account → Bucket
+        _make_call_method_instruction(account_addr, "withdraw", [XTR_RESOURCE, args.amount]),
+        # 2. Put bucket on workspace
+        {"PutLastInstructionOutputOnWorkspace": {"key": cbor_encode_hex("deposit_bucket")}},
+        # 3. Call component.deposit with the workspace bucket
+        {
+            "CallMethod": {
+                "call": {"Address": component_addr},
+                "method": "deposit",
+                "args": [_make_workspace_arg("deposit_bucket")],
+            }
+        },
+    ]
+    submit_and_wait(instructions)
+    print(json.dumps({"status": "deposited", "amount": args.amount}))
+
+
+def cmd_withdraw(args):
+    """Withdraw XTR from the org vault and deposit into user's account."""
+    account = _get_account()
+    account_addr = account["component_address"]
+    component_addr = _component()
+
+    instructions = [
+        # 1. Withdraw from org vault → Bucket
+        _make_call_method_instruction(component_addr, "withdraw", [args.amount]),
+        # 2. Put bucket on workspace
+        {"PutLastInstructionOutputOnWorkspace": {"key": cbor_encode_hex("withdrawn")}},
+        # 3. Deposit into user's account
+        {
+            "CallMethod": {
+                "call": {"Address": account_addr},
+                "method": "deposit",
+                "args": [_make_workspace_arg("withdrawn")],
+            }
+        },
+    ]
+    submit_and_wait(instructions)
+    print(json.dumps({"status": "withdrawn", "amount": args.amount}))
+
+
+def cmd_balance(args):
+    balance = call_read_method("get_org_balance", [])
+    print(json.dumps({"balance": balance}))
+
+
+# ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
 
 
-def main():
+def _build_parser():
     parser = argparse.ArgumentParser(description="DAG — Decision Augmented Graph CLI")
     parser.add_argument(
         "--no-cache",
@@ -783,7 +923,19 @@ def main():
     )
 
     # init
-    sub.add_parser("init", help="Instantiate DAG component from deployed template")
+    p_init = sub.add_parser("init", help="Instantiate DAG component from deployed template")
+    p_init.add_argument(
+        "--fee-mode",
+        choices=["member-pays", "org-pays", "public"],
+        default="member-pays",
+        help="Fee mode: member-pays (default), org-pays, or public",
+    )
+    p_init.add_argument(
+        "--public-fee",
+        type=int,
+        default=None,
+        help="Fixed fee amount for public mode (required with --fee-mode public)",
+    )
 
     # commit
     p_commit = sub.add_parser("commit", help="Commit a new decision")
@@ -829,6 +981,35 @@ def main():
     # cache-clear
     sub.add_parser("cache-clear", help="Clear local cache")
 
+    # --- Membership management ---
+    p_add = sub.add_parser("add-member", help="Add an approved member by public key")
+    p_add.add_argument("--pubkey", required=True, help="32-byte hex public key (64 hex chars)")
+
+    p_rm = sub.add_parser("remove-member", help="Remove an approved member")
+    p_rm.add_argument("--pubkey", required=True, help="32-byte hex public key (64 hex chars)")
+
+    sub.add_parser("list-members", help="List all approved members")
+
+    p_transfer = sub.add_parser("transfer-admin", help="Transfer admin role to another key")
+    p_transfer.add_argument("--pubkey", required=True, help="32-byte hex public key of new admin")
+
+    p_is_member = sub.add_parser("is-member", help="Check if a public key is an approved member")
+    p_is_member.add_argument("--pubkey", required=True, help="32-byte hex public key (64 hex chars)")
+
+    # --- Org vault management ---
+    p_deposit = sub.add_parser("deposit", help="Deposit XTR into the org vault (admin only)")
+    p_deposit.add_argument("--amount", type=int, required=True, help="Amount of XTR to deposit")
+
+    p_withdraw = sub.add_parser("withdraw", help="Withdraw XTR from the org vault (admin only)")
+    p_withdraw.add_argument("--amount", type=int, required=True, help="Amount of XTR to withdraw")
+
+    sub.add_parser("balance", help="Show org vault balance (admin only)")
+
+    return parser
+
+
+def main():
+    parser = _build_parser()
     args = parser.parse_args()
     dispatch = {
         "publish": cmd_publish,
@@ -841,6 +1022,14 @@ def main():
         "context": cmd_context,
         "version": cmd_version,
         "cache-clear": cmd_cache_clear,
+        "add-member": cmd_add_member,
+        "remove-member": cmd_remove_member,
+        "list-members": cmd_list_members,
+        "transfer-admin": cmd_transfer_admin,
+        "is-member": cmd_is_member,
+        "deposit": cmd_deposit,
+        "withdraw": cmd_withdraw,
+        "balance": cmd_balance,
     }
     dispatch[args.command](args)
 
